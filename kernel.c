@@ -16,7 +16,7 @@ typedef unsigned int U32;
 static const U8 phase_moves[10]={0,1,2,4,7,9,10,11,13,16};
 static const U32 factorial[9]={1,1,2,6,24,120,720,5040,40320};
 static U8 moves[18][40], input[40], output[64], is_phase2[18];
-static U32 options[10], stats[8], histogram[9];
+static U32 options[11],stats[8],histogram[9];
 static U16 tm[T*18],fm[F*18],sm[S*18],cm[P*18],em[P*10],spm[24*10];
 static U16 cc_move[70*10],ec_move[70*10];
 static U8 ts[T*S],fs[F*S],tf[T*F],cs[P*24],es[P*24],ce[P*70],ec[P*70];
@@ -29,7 +29,7 @@ static U8 twist_canon[T],corner_maps[16][8],edge_maps[16][12],inverse_sym[16],sw
 static U8 joint[JOINT_BYTES];
 static U32 queue[QUEUE_CAP];
 static U8 root[40],path1[32],path2[32],edge_a[12],edge_b[12],candidate[64];
-static int depth1,length2,best_length,first_mode,has_result,unlimited,abort_depth,root_corner;
+static int depth1,length2,best_length,first_mode,has_result,unlimited,abort_depth,root_corner,corner_mode;
 static U32 total_left,depth_left,leaf_left,leaf_limit,probe_limit;
 static int max_phase2,suffix_length;
 
@@ -188,13 +188,20 @@ static int make_joint(void){
   stats[1]=tail;return 0;
 }
 
+#include "p2-coupled.h"
+#include "total-corner.h"
+
+
 EXPORT("pointer") U32 pointer(int kind){
   switch(kind){case 0:return (U32)moves;case 1:return (U32)input;case 2:return (U32)options;case 3:return (U32)output;
   case 4:return (U32)tm;case 5:return (U32)fm;case 6:return (U32)sm;case 7:return (U32)cm;case 8:return (U32)em;case 9:return (U32)spm;
   case 10:return (U32)ts;case 11:return (U32)fs;case 12:return (U32)tf;case 13:return (U32)cs;case 14:return (U32)es;case 15:return (U32)ce;case 16:return (U32)ec;
   case 17:return (U32)twist_sym;case 18:return (U32)flip_sym;case 19:return (U32)slice_sym;case 20:return (U32)flip_delta;
   case 21:return (U32)twist_class;case 22:return (U32)twist_canon;case 23:return (U32)twist_rep;case 24:return (U32)stabilizer;
-  case 25:return (U32)joint;case 26:return (U32)histogram;case 27:return (U32)combination_of;case 28:return (U32)cp_lower;default:return (U32)stats;}
+  case 25:return (U32)joint;case 26:return (U32)histogram;case 27:return (U32)combination_of;case 28:return (U32)cp_lower;
+  case 39:return (U32)p2_edge_move;case 40:return (U32)p2_stats;case 41:return (U32)p2_histogram;
+  case 42:return (U32)p2_upper;case 43:return (U32)p2_lower;case 44:return (U32)p2_down_corner;case 45:return (U32)p2_edge_sym;
+  default:return (U32)stats;}
 }
 EXPORT("initialize") int initialize(void){
   memset(stats,0,sizeof(stats));make_transitions();
@@ -208,6 +215,8 @@ EXPORT("initialize") int initialize(void){
   for(int c=0;c<P;c++){int h=255;for(int s=0;s<24;s++)if(cs[c*24+s]<h)h=cs[c*24+s];cp_lower[c]=h;}
   error=make_symmetries();if(error)return stats[0]=20+error;
   error=make_joint();if(error)return stats[0]=30+error;
+  error=make_phase2_coupled();if(error)return stats[0]=40+error;
+  error=make_total_corners();if(error)return stats[0]=50+error;
   return 0;
 }
 EXPORT("joint_bound") int joint_bound(int t,int f,int s){return nibble(joint_index(t,f,s));}
@@ -218,11 +227,12 @@ INLINE int phase1_bound(int t,int f,int s){
 }
 INLINE int phase2_bound(int c,int e,int s){
   int h=cs[c*24+s],q=es[e*24+s];if(q>h)h=q;
-  q=ce[c*70+combination_of[e]];if(q>h)h=q;q=ec[e*70+combination_of[c]];if(q>h)h=q;return h;
+  q=ce[c*70+combination_of[e]];if(q>h)h=q;q=ec[e*70+combination_of[c]];if(q>h)h=q;
+  q=p2_coupled_distance(c,e);if(q>h)h=q;return h;
 }
 INLINE int step(int second){
   if(second&&!first_mode&&leaf_limit&&leaf_left==0)return 0;
-  if(!unlimited){if(total_left==0||depth_left==0){abort_depth=1;return 0;}total_left--;depth_left--;}
+  if(!unlimited){U32 charge=(second||first_mode)?1u:2u;if(total_left<charge||depth_left<charge){abort_depth=1;return 0;}total_left-=charge;depth_left-=charge;}
   if(second&&!first_mode&&leaf_limit)leaf_left--;return 1;
 }
 static int phase_two(int c,int e,int s,int remaining,int last,int at){
@@ -232,6 +242,8 @@ static int phase_two(int c,int e,int s,int remaining,int last,int at){
     int m=phase_moves[k],face=m/3;if(face==last||face==last-3)continue;if(!step(1))return 0;
     int nc=cm[c*18+m],ne=em[e*10+k],ns=spm[s*10+k];
     if(cs[nc*24+ns]>=remaining||es[ne*24+ns]>=remaining||ce[nc*70+combination_of[ne]]>=remaining||ec[ne*70+combination_of[nc]]>=remaining)continue;
+    if(p2_partial_distance(nc,p2_upper[ne])>=remaining)continue;
+    if(p2_partial_distance(p2_down_corner[nc],p2_lower[ne])>=remaining)continue;
     path2[at]=m;if(phase_two(nc,ne,ns,remaining-1,face,at+1))return 1;
     if(abort_depth)return 0;
   }
@@ -245,10 +257,10 @@ static void append_move(U8 *out,int *length,U8 m){
   }
   out[n]=m;*length=n+1;
 }
-static int finish(int last){
-  int c=root_corner,upper=first_mode?max_phase2:best_length-depth1-1;if(upper>max_phase2)upper=max_phase2;
+static int finish(int last,int carried_corner){
+  int upper=first_mode?max_phase2:best_length+suffix_length-depth1-1;if(upper>max_phase2)upper=max_phase2;
   if(upper<0)return 0;
-  for(int i=0;i<depth1;i++)c=cm[c*18+path1[i]];
+  int c=carried_corner;if(!corner_mode){c=root_corner;for(int i=0;i<depth1;i++)c=cm[c*18+path1[i]];}
   if(cp_lower[c]>upper)return 0;
   for(int i=0;i<12;i++)edge_a[i]=root[16+i];U8 *a=edge_a,*b=edge_b;
   for(int i=0;i<depth1;i++){int m=path1[i];for(int j=0;j<12;j++)b[j]=a[moves[m][16+j]];U8 *swap=a;a=b;b=swap;}
@@ -259,18 +271,22 @@ static int finish(int last){
     int count=0;for(int i=0;i<depth1;i++)append_move(candidate,&count,path1[i]);for(int i=0;i<length2;i++)append_move(candidate,&count,path2[i]);
     for(int i=0;i<suffix_length;i++)append_move(candidate,&count,options[7+i]);
     if(count<best_length){best_length=count;has_result=1;for(int i=0;i<count;i++)output[i]=candidate[i];}
-    return first_mode||best_length<=14;
+    return first_mode||(has_result&&best_length<=14);
   }
   return 0;
 }
-static int phase_one(int t,int f,int s,int remaining,int last,int at){
-  if(remaining==0)return t==0&&f==0&&s==0&&finish(last);
+static int phase_one(int t,int f,int s,int c,int remaining,int last,int at){
+  if(remaining==0)return t==0&&f==0&&s==0&&finish(last,c);
   for(int m=0;m<18;m++){
     int face=m/3;if(face==last||face==last-3||(remaining==1&&is_phase2[m]))continue;if(!step(0))return 0;
     int nt=tm[t*18+m],nf=fm[f*18+m],ns=sm[s*18+m];
-    if(ts[nt*S+ns]>=remaining||fs[nf*S+ns]>=remaining||tf[nt*F+nf]>=remaining)continue;
-    if(remaining<=9&&nibble(joint_index(nt,nf,ns))>=remaining)continue;
-    path1[at]=m;if(phase_one(nt,nf,ns,remaining-1,face,at+1))return 1;
+    int h=ts[nt*S+ns];if(h>=remaining){if(h>remaining)m+=2-m%3;continue;}
+    h=fs[nf*S+ns];if(h>=remaining){if(h>remaining)m+=2-m%3;continue;}
+    h=tf[nt*F+nf];if(h>=remaining){if(h>remaining)m+=2-m%3;continue;}
+    if(remaining<=9){h=nibble(joint_index(nt,nf,ns));if(h>=remaining){if(h>remaining)m+=2-m%3;continue;}}
+    int nc=corner_mode?cm[c*18+m]:c;
+    if(corner_mode&&at+11>=best_length+suffix_length&&corner_distance(nc,nt)+at+1>=best_length+suffix_length)continue;
+    path1[at]=m;if(phase_one(nt,nf,ns,nc,remaining-1,face,at+1))return 1;
     if(abort_depth)return 0;
   }
   return 0;
@@ -284,16 +300,18 @@ EXPORT("probe") int probe(void){
     for(int i=0;i<8;i++){int old=root[i];root[8+i]=(root[8+i]+moves[m][8+old])%3;root[i]=moves[m][old];}
     for(int i=0;i<12;i++){int old=root[16+i];root[28+i]^=moves[m][28+old];root[16+i]=moves[m][16+old];}
   }
-  int t=encode_ori(root+8,7,3),f=encode_ori(root+28,11,2),s=slice_coordinate(root+16),lower=phase1_bound(t,f,s);
+  int t=encode_ori(root+8,7,3),f=encode_ori(root+28,11,2),s=slice_coordinate(root+16),minimum=options[10];
+  corner_mode=!first_mode&&minimum>=13;
+  int lower=minimum>12?minimum:phase1_bound(t,f,s);if(lower<minimum)lower=minimum;
   int depths=max_depth-lower+1;if(depths<=0)return -1;
   root_corner=rank_perm(root,8,0);
   U32 quota=probe_limit/depths,carry=probe_limit%depths;
   for(int d=lower;d<=max_depth;d++){
     if(!unlimited){if(total_left==0)break;if(first_mode)depth_left=total_left;else{carry+=quota;depth_left=carry<total_left?carry:total_left;}}
     depth1=d;abort_depth=0;stats[4]=d;
-    if(phase_one(t,f,s,d,-1,0))break;
+    if(phase_one(t,f,s,root_corner,d,-1,0))break;
     if(!first_mode&&!unlimited)carry=depth_left;
-    if(best_length<=14)break;
+    if(has_result&&best_length<=14)break;
   }
   stats[3]=unlimited?0:probe_limit-total_left;
   return has_result?best_length:-1;
