@@ -1,5 +1,5 @@
 import { FACES, axisCube, inverse, turns, undoFaces, type Cubie } from './geometry.ts';
-import { KERNEL_BASE64 } from './kernel-data.ts';
+import { readFileSync } from 'node:fs';
 
 interface KernelExports {
   memory: WebAssembly.Memory;
@@ -9,7 +9,6 @@ interface KernelExports {
   joint_bound(twist: number, flip: number, slice: number): number;
   phase2_corner_edge_bound(permutation: number, upper: number): number;
   phase2_coupled_bound(permutation: number, edges: number): number;
-  total_corner_bound(permutation: number, twist: number): number;
 }
 const BASE_WORK = 8000000;
 const PREMOVE_WORK = 250000;
@@ -23,7 +22,7 @@ export class Solver {
   best: number[] = [];
 
   constructor() {
-    const module = new WebAssembly.Module(Buffer.from(KERNEL_BASE64, 'base64'));
+    const module = new WebAssembly.Module(readFileSync(new URL('./kernel.wasm',import.meta.url)));
     this.kernel = new WebAssembly.Instance(module).exports as unknown as KernelExports;
     const memory = this.kernel.memory.buffer;
     const packed = new Uint8Array(memory,this.kernel.pointer(0),18*40);

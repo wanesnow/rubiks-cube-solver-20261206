@@ -11,12 +11,13 @@ typedef unsigned int U32;
 #define STRIDE (F*S)
 #define CLASSES 168
 #define JOINT_BYTES (CLASSES*STRIDE/2)
-#define QUEUE_CAP 6000000
+#define JOINT_CAP 9
+#define QUEUE_CAP (T*F)
 
 static const U8 phase_moves[10]={0,1,2,4,7,9,10,11,13,16};
 static const U32 factorial[9]={1,1,2,6,24,120,720,5040,40320};
-static U8 moves[18][40], input[40], output[64], is_phase2[18];
-static U32 options[11],stats[8],histogram[9];
+static U8 moves[18][40], input[40], output[64], is_phase2[18],phase_faces[10];
+static U32 options[11],stats[8],histogram[10];
 static U16 tm[T*18],fm[F*18],sm[S*18],cm[P*18],em[P*10],spm[24*10];
 static U16 cc_move[70*10],ec_move[70*10];
 static U8 ts[T*S],fs[F*S],tf[T*F],cs[P*24],es[P*24],ce[P*70],ec[P*70];
@@ -28,12 +29,12 @@ static U16 twist_class[T],twist_rep[CLASSES],stabilizer[CLASSES];
 static U8 twist_canon[T],corner_maps[16][8],edge_maps[16][12],inverse_sym[16],swap_axes[16];
 static U8 joint[JOINT_BYTES];
 static U32 queue[QUEUE_CAP];
-static U8 root[40],path1[32],path2[32],edge_a[12],edge_b[12],candidate[64];
-static int depth1,length2,best_length,first_mode,has_result,unlimited,abort_depth,root_corner,corner_mode;
-static U32 total_left,depth_left,leaf_left,leaf_limit,probe_limit;
+static U8 root[40],path1[32],path2[32],candidate[64];
+static int depth1,length2,best_length,first_mode,has_result,unlimited,abort_depth,root_corner;
+static U32 total_left,depth_left,leaf_left,leaf_limit,probe_limit,phase1_charge;
 static int max_phase2,suffix_length;
 
-void *memset(void *destination,int value,unsigned count){U8 *p=(U8*)destination;for(unsigned i=0;i<count;i++)p[i]=(U8)value;return destination;}
+void *memset(void *destination,int value,__SIZE_TYPE__ count){U8 *p=(U8*)destination;for(__SIZE_TYPE__ i=0;i<count;i++)p[i]=(U8)value;return destination;}
 INLINE int pop(U32 x){return __builtin_popcount(x);}
 INLINE int rank_perm(const U8 *p,int n,int base){
   int value=0;U32 seen=0;
@@ -84,7 +85,7 @@ static void make_transitions(void){
     for(int i=0;i<8;i++){if(small_masks[value]&(1<<moves[m][i]))c|=1<<i;if(small_masks[value]&(1<<moves[m][16+i]))e|=1<<i;}
     cc_move[value*10+k]=small_rank[c];ec_move[value*10+k]=small_rank[e];
   }
-  for(int k=0;k<10;k++)is_phase2[phase_moves[k]]=1;
+  for(int k=0;k<10;k++){is_phase2[phase_moves[k]]=1;phase_faces[k]=phase_moves[k]/3;}
 }
 
 INLINE int pair_distances(const U16 *a,int a_stride,int a_phase,const U16 *b,int b_stride,int b_phase,int a_count,int b_count,int width,U8 *data){
@@ -165,7 +166,7 @@ INLINE U32 joint_index(int twist,int flip,int slice){
   return (U32)twist_class[twist]*STRIDE+(U32)f*S+e;
 }
 static int make_joint(void){
-  memset(joint,0x99,sizeof(joint));memset(histogram,0,sizeof(histogram));
+  memset(joint,JOINT_CAP|(JOINT_CAP<<4),sizeof(joint));memset(histogram,0,sizeof(histogram));
   U32 head=0,tail=1;queue[0]=0;set_nibble(0,0);histogram[0]=1;
   while(head<tail){
     U32 value=queue[head++];int cls=value/STRIDE,rest=value%STRIDE,f=rest/S,e=rest%S,depth=nibble(value)+1;
@@ -174,12 +175,14 @@ static int make_joint(void){
       int nt=tm[ti+m],nf=fm[fi+m],ne=sm[ei+m],nc=twist_class[nt],sym=twist_canon[nt];
       int cf=flip_sym[nf*16+sym]^flip_delta[ne*16+sym],cex=slice_sym[ne*16+sym];
       U32 base=(U32)nc*STRIDE,index=base+(U32)cf*S+cex;
-      if(nibble(index)!=9)continue;
-      U16 stable=stabilizer[nc];
-      for(int s=0;s<16;s++)if(stable&(1u<<s)){
+      if(nibble(index)!=JOINT_CAP)continue;
+      set_nibble(index,depth);histogram[depth]++;
+      if(depth<8){if(tail==QUEUE_CAP)return 3;queue[tail++]=index;}
+      for(U32 bits=stabilizer[nc]&~1u;bits;bits&=bits-1){
+        int s=__builtin_ctz(bits);
         int sf=flip_sym[cf*16+s]^flip_delta[cex*16+s],ss=slice_sym[cex*16+s];
         U32 next=base+(U32)sf*S+ss;
-        if(nibble(next)!=9)continue;
+        if(nibble(next)!=JOINT_CAP)continue;
         set_nibble(next,depth);histogram[depth]++;
         if(depth<8){if(tail==QUEUE_CAP)return 3;queue[tail++]=next;}
       }
@@ -189,13 +192,13 @@ static int make_joint(void){
 }
 
 #include "p2-coupled.h"
-#include "total-corner.h"
+#include "leaf-cache.h"
 
 
 EXPORT("pointer") U32 pointer(int kind){
   switch(kind){case 0:return (U32)moves;case 1:return (U32)input;case 2:return (U32)options;case 3:return (U32)output;
   case 4:return (U32)tm;case 5:return (U32)fm;case 6:return (U32)sm;case 7:return (U32)cm;case 8:return (U32)em;case 9:return (U32)spm;
-  case 10:return (U32)ts;case 11:return (U32)fs;case 12:return (U32)tf;case 13:return (U32)cs;case 14:return (U32)es;case 15:return (U32)ce;case 16:return (U32)ec;
+  case 10:return (U32)ts;case 11:return (U32)fs;case 12:return (U32)tf;case 13:return (U32)cs;case 14:return (U32)es;case 15:return (U32)ce;
   case 17:return (U32)twist_sym;case 18:return (U32)flip_sym;case 19:return (U32)slice_sym;case 20:return (U32)flip_delta;
   case 21:return (U32)twist_class;case 22:return (U32)twist_canon;case 23:return (U32)twist_rep;case 24:return (U32)stabilizer;
   case 25:return (U32)joint;case 26:return (U32)histogram;case 27:return (U32)combination_of;case 28:return (U32)cp_lower;
@@ -216,36 +219,44 @@ EXPORT("initialize") int initialize(void){
   error=make_symmetries();if(error)return stats[0]=20+error;
   error=make_joint();if(error)return stats[0]=30+error;
   error=make_phase2_coupled();if(error)return stats[0]=40+error;
-  error=make_total_corners();if(error)return stats[0]=50+error;
   return 0;
 }
 EXPORT("joint_bound") int joint_bound(int t,int f,int s){return nibble(joint_index(t,f,s));}
 
 INLINE int phase1_bound(int t,int f,int s){
   int h=ts[t*S+s],q=fs[f*S+s];if(q>h)h=q;q=tf[t*F+f];if(q>h)h=q;
-  if(h<9){q=nibble(joint_index(t,f,s));if(q>h)h=q;}return h;
+  if(h<JOINT_CAP){q=nibble(joint_index(t,f,s));if(q>h)h=q;}return h;
 }
 INLINE int phase2_bound(int c,int e,int s){
   int h=cs[c*24+s],q=es[e*24+s];if(q>h)h=q;
   q=ce[c*70+combination_of[e]];if(q>h)h=q;q=ec[e*70+combination_of[c]];if(q>h)h=q;
   q=p2_coupled_distance(c,e);if(q>h)h=q;return h;
 }
+/* Cold phase-one children cost two units; subgroup children and first solves cost one. */
 INLINE int step(int second){
   if(second&&!first_mode&&leaf_limit&&leaf_left==0)return 0;
-  if(!unlimited){U32 charge=(second||first_mode)?1u:2u;if(total_left<charge||depth_left<charge){abort_depth=1;return 0;}total_left-=charge;depth_left-=charge;}
+  if(!unlimited){U32 charge=second?1u:phase1_charge;if(total_left<charge||depth_left<charge){abort_depth=1;return 0;}total_left-=charge;depth_left-=charge;}
   if(second&&!first_mode&&leaf_limit)leaf_left--;return 1;
 }
 static int phase_two(int c,int e,int s,int remaining,int last,int at){
   if(c==0&&e==0&&s==0){length2=at;return 1;}
   if(remaining==0)return 0;
+  int ci=c*18,ei=e*10,si=s*10;
   for(int k=0;k<10;k++){
-    int m=phase_moves[k],face=m/3;if(face==last||face==last-3)continue;if(!step(1))return 0;
-    int nc=cm[c*18+m],ne=em[e*10+k],ns=spm[s*10+k];
-    if(cs[nc*24+ns]>=remaining||es[ne*24+ns]>=remaining||ce[nc*70+combination_of[ne]]>=remaining||ec[ne*70+combination_of[nc]]>=remaining)continue;
-    if(p2_partial_distance(nc,p2_upper[ne])>=remaining)continue;
-    if(p2_partial_distance(p2_down_corner[nc],p2_lower[ne])>=remaining)continue;
+    int m=phase_moves[k],face=phase_faces[k];if(face==last||face==last-3)continue;if(!step(1))return 0;
+    int nc=cm[ci+m],ns=spm[si+k],h=cs[nc*24+ns];
+    if(h>=remaining)goto reject_face;
+    int ne=em[ei+k];h=es[ne*24+ns];if(h>=remaining)goto reject_face;
+    h=ce[nc*70+combination_of[ne]];if(h>=remaining)goto reject_face;
+    h=ec[ne*70+combination_of[nc]];if(h>=remaining)goto reject_face;
+    h=p2_partial_distance(nc,p2_upper[ne]);if(h>=remaining)goto reject_face;
+    h=p2_partial_distance(p2_down_corner[nc],p2_lower[ne]);if(h>=remaining)goto reject_face;
     path2[at]=m;if(phase_two(nc,ne,ns,remaining-1,face,at+1))return 1;
     if(abort_depth)return 0;
+    continue;
+    reject_face:
+    /* Only consistent forward bounds can skip the other powers of a face. */
+    if(h>remaining){if(k<3)k=2;else if(k>=5&&k<8)k=7;}
   }
   return 0;
 }
@@ -257,13 +268,12 @@ static void append_move(U8 *out,int *length,U8 m){
   }
   out[n]=m;*length=n+1;
 }
-static int finish(int last,int carried_corner){
+static int finish(int last){
   int upper=first_mode?max_phase2:best_length+suffix_length-depth1-1;if(upper>max_phase2)upper=max_phase2;
   if(upper<0)return 0;
-  int c=carried_corner;if(!corner_mode){c=root_corner;for(int i=0;i<depth1;i++)c=cm[c*18+path1[i]];}
+  int c=leaf_corner_rank();
   if(cp_lower[c]>upper)return 0;
-  for(int i=0;i<12;i++)edge_a[i]=root[16+i];U8 *a=edge_a,*b=edge_b;
-  for(int i=0;i<depth1;i++){int m=path1[i];for(int j=0;j<12;j++)b[j]=a[moves[m][16+j]];U8 *swap=a;a=b;b=swap;}
+  const U8 *a=leaf_edge_permutation();
   int e=rank_perm(a,8,0),s=rank_perm(a+8,4,8),lower=phase2_bound(c,e,s);leaf_left=leaf_limit;
   for(int d=lower;d<=upper;d++){
     /* First solutions may merge a boundary face; the incumbent sweep keeps canonical branching. */
@@ -275,24 +285,32 @@ static int finish(int last,int carried_corner){
   }
   return 0;
 }
-static int phase_one(int t,int f,int s,int c,int remaining,int last,int at){
-  if(remaining==0)return t==0&&f==0&&s==0&&finish(last,c);
-  for(int m=0;m<18;m++){
-    int face=m/3;if(face==last||face==last-3||(remaining==1&&is_phase2[m]))continue;if(!step(0))return 0;
-    int nt=tm[t*18+m],nf=fm[f*18+m],ns=sm[s*18+m];
-    int h=ts[nt*S+ns];if(h>=remaining){if(h>remaining)m+=2-m%3;continue;}
-    h=fs[nf*S+ns];if(h>=remaining){if(h>remaining)m+=2-m%3;continue;}
-    h=tf[nt*F+nf];if(h>=remaining){if(h>remaining)m+=2-m%3;continue;}
-    if(remaining<=9){h=nibble(joint_index(nt,nf,ns));if(h>=remaining){if(h>remaining)m+=2-m%3;continue;}}
-    int nc=corner_mode?cm[c*18+m]:c;
-    if(corner_mode&&at+11>=best_length+suffix_length&&corner_distance(nc,nt)+at+1>=best_length+suffix_length)continue;
-    path1[at]=m;if(phase_one(nt,nf,ns,nc,remaining-1,face,at+1))return 1;
-    if(abort_depth)return 0;
+/* Face groups preserve ascending move order and make whole-face rejection explicit. */
+static int phase_one(int t,int f,int s,int remaining,int last,int at){
+  if(remaining==0)return t==0&&f==0&&s==0&&finish(last);
+  int ti=t*18,fi=f*18,si=s*18;
+  for(int face=0;face<6;face++){
+    if(face==last||face==last-3)continue;
+    for(int power=0;power<3;power++){
+      int m=face*3+power;
+      if(remaining==1&&is_phase2[m])continue;
+      if(!step(0))return 0;
+      int nt=tm[ti+m],ns=sm[si+m];
+      int h=ts[nt*S+ns];if(h>=remaining){if(h>remaining)break;continue;}
+      int nf=fm[fi+m];
+      h=fs[nf*S+ns];if(h>=remaining){if(h>remaining)break;continue;}
+      h=tf[nt*F+nf];if(h>=remaining){if(h>remaining)break;continue;}
+      if(remaining<=JOINT_CAP){h=nibble(joint_index(nt,nf,ns));if(h>=remaining){if(h>remaining)break;continue;}}
+      path1[at]=m;invalidate_leaf_cache(at);
+      if(phase_one(nt,nf,ns,remaining-1,face,at+1))return 1;
+      if(abort_depth)return 0;
+    }
   }
   return 0;
 }
 EXPORT("probe") int probe(void){
   first_mode=options[0];probe_limit=options[1];unlimited=probe_limit==0;total_left=probe_limit;depth_left=0;
+  phase1_charge=first_mode?1u:2u;
   best_length=options[2];int max_depth=options[3];max_phase2=options[4];leaf_limit=options[5];suffix_length=options[6];has_result=0;
   for(int i=0;i<40;i++)root[i]=input[i];
   for(int p=suffix_length-1;p>=0;p--){
@@ -301,18 +319,19 @@ EXPORT("probe") int probe(void){
     for(int i=0;i<12;i++){int old=root[16+i];root[28+i]^=moves[m][28+old];root[16+i]=moves[m][16+old];}
   }
   int t=encode_ori(root+8,7,3),f=encode_ori(root+28,11,2),s=slice_coordinate(root+16),minimum=options[10];
-  corner_mode=!first_mode&&minimum>=13;
   int lower=minimum>12?minimum:phase1_bound(t,f,s);if(lower<minimum)lower=minimum;
   int depths=max_depth-lower+1;if(depths<=0)return -1;
   root_corner=rank_perm(root,8,0);
+  reset_leaf_cache();
   U32 quota=probe_limit/depths,carry=probe_limit%depths;
   for(int d=lower;d<=max_depth;d++){
     if(!unlimited){if(total_left==0)break;if(first_mode)depth_left=total_left;else{carry+=quota;depth_left=carry<total_left?carry:total_left;}}
     depth1=d;abort_depth=0;stats[4]=d;
-    if(phase_one(t,f,s,root_corner,d,-1,0))break;
+    if(phase_one(t,f,s,d,-1,0))break;
     if(!first_mode&&!unlimited)carry=depth_left;
     if(has_result&&best_length<=14)break;
   }
   stats[3]=unlimited?0:probe_limit-total_left;
   return has_result?best_length:-1;
 }
+
