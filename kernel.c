@@ -30,6 +30,8 @@ static U8 twist_canon[T],corner_maps[16][8],edge_maps[16][12],inverse_sym[16],sw
 static U8 joint[JOINT_BYTES];
 static U32 queue[QUEUE_CAP];
 static U8 root[40],path1[32],path2[32],candidate[64];
+static U8 peel_suffix[5];
+static int peel_mode,peel_limit;
 static int depth1,length2,best_length,first_mode,has_result,unlimited,abort_depth,root_corner;
 static U32 total_left,depth_left,leaf_left,leaf_limit,probe_limit,phase1_charge;
 static int max_phase2,suffix_length;
@@ -204,6 +206,7 @@ EXPORT("pointer") U32 pointer(int kind){
   case 25:return (U32)joint;case 26:return (U32)histogram;case 27:return (U32)combination_of;case 28:return (U32)cp_lower;
   case 39:return (U32)p2_edge_move;case 40:return (U32)p2_stats;case 41:return (U32)p2_histogram;
   case 42:return (U32)p2_upper;case 43:return (U32)p2_lower;case 44:return (U32)p2_down_corner;case 45:return (U32)p2_edge_sym;
+  case 46:return (U32)peel_suffix;
   default:return (U32)stats;}
 }
 EXPORT("initialize") int initialize(void){
@@ -269,7 +272,7 @@ static void append_move(U8 *out,int *length,U8 m){
   out[n]=m;*length=n+1;
 }
 static int finish(int last){
-  int upper=first_mode?max_phase2:best_length+suffix_length-depth1-1;if(upper>max_phase2)upper=max_phase2;
+  int upper=first_mode?max_phase2:(peel_mode?peel_limit:best_length+suffix_length)-depth1-1;if(upper>max_phase2)upper=max_phase2;
   if(upper<0)return 0;
   int c=leaf_corner_rank();
   if(cp_lower[c]>upper)return 0;
@@ -279,8 +282,9 @@ static int finish(int last){
     /* First solutions may merge a boundary face; the incumbent sweep keeps canonical branching. */
     if(!phase_two(c,e,s,d,first_mode?-1:last,0)){if(abort_depth||(!first_mode&&leaf_limit&&leaf_left==0))break;continue;}
     int count=0;for(int i=0;i<depth1;i++)append_move(candidate,&count,path1[i]);for(int i=0;i<length2;i++)append_move(candidate,&count,path2[i]);
-    for(int i=0;i<suffix_length;i++)append_move(candidate,&count,options[7+i]);
-    if(count<best_length){best_length=count;has_result=1;for(int i=0;i<count;i++)output[i]=candidate[i];}
+    if(peel_mode)peel_limit=count;
+    for(int i=0;i<suffix_length;i++)append_move(candidate,&count,peel_mode?peel_suffix[i]:options[7+i]);
+    if(count<best_length||(peel_mode&&has_result&&count==best_length)){best_length=count;has_result=1;for(int i=0;i<count;i++)output[i]=candidate[i];}
     return first_mode||(has_result&&best_length<=14);
   }
   return 0;
@@ -308,13 +312,16 @@ static int phase_one(int t,int f,int s,int remaining,int last,int at){
   }
   return 0;
 }
+/* Mode two bounds a known prefix, but compares and retains normalized full words. */
 EXPORT("probe") int probe(void){
-  first_mode=options[0];probe_limit=options[1];unlimited=probe_limit==0;total_left=probe_limit;depth_left=0;
+  peel_mode=options[0]==2;
+  first_mode=options[0]==1;probe_limit=options[1];unlimited=probe_limit==0;total_left=probe_limit;depth_left=0;
   phase1_charge=first_mode?1u:2u;
   best_length=options[2];int max_depth=options[3];max_phase2=options[4];leaf_limit=options[5];suffix_length=options[6];has_result=0;
+  if(peel_mode)peel_limit=best_length-suffix_length;
   for(int i=0;i<40;i++)root[i]=input[i];
   for(int p=suffix_length-1;p>=0;p--){
-    int m=options[7+p];
+    int m=peel_mode?peel_suffix[p]:options[7+p];
     for(int i=0;i<8;i++){int old=root[i];root[8+i]=(root[8+i]+moves[m][8+old])%3;root[i]=moves[m][old];}
     for(int i=0;i<12;i++){int old=root[16+i];root[28+i]^=moves[m][28+old];root[16+i]=moves[m][16+old];}
   }

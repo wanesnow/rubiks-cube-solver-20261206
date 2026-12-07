@@ -13,12 +13,19 @@ interface KernelExports {
 const BASE_WORK = 8000000;
 const PREMOVE_WORK = 250000;
 const PREMOVES = [3,5,6,8,12,14,15,17].map(m => [m]);
+const PEELS = [1,3,5];
+const forwardFaces=undoFaces.map(undo=>{
+  const forward=new Uint8Array(6);
+  for(let i=0;i<6;i++)forward[undo[i]]=i;
+  return forward;
+});
 
 export class Solver {
   kernel: KernelExports;
   input: Uint8Array;
   options: Uint32Array;
   output: Uint8Array;
+  peelSuffix: Uint8Array;
   best: number[] = [];
 
   constructor() {
@@ -33,6 +40,7 @@ export class Solver {
     this.input = new Uint8Array(memory,this.kernel.pointer(1),40);
     this.options = new Uint32Array(memory,this.kernel.pointer(2),11);
     this.output = new Uint8Array(memory,this.kernel.pointer(3),64);
+    this.peelSuffix = new Uint8Array(memory,this.kernel.pointer(46),5);
     const error = this.kernel.initialize();
     if(error !== 0) throw new Error('Native table initialization failed: '+error);
   }
@@ -52,11 +60,26 @@ export class Solver {
     return Array.from(this.output.subarray(0,length));
   }
 
+  peel(peeled: number, axis: number, inverted: boolean): number[] | null {
+    // An inverse view's tail comes from the original word's head.
+    for(let i=0;i<peeled;i++){
+      const m=this.best[inverted?peeled-1-i:this.best.length-peeled+i];
+      this.peelSuffix[i]=forwardFaces[axis][(m/3)|0]*3+(inverted?2-m%3:m%3);
+    }
+    const bound=this.best.length-peeled,o=this.options;
+    o[0]=2;o[1]=PREMOVE_WORK;o[2]=this.best.length;o[3]=Math.min(13,bound-1);o[4]=Math.min(12,bound-1);
+    o[5]=1500;o[6]=peeled;o[10]=0;
+    const length=this.kernel.probe();
+    if(length<0)return null;
+    return Array.from(this.output.subarray(0,length));
+  }
+
 
   retain(moves: number[], axis: number, inverted: boolean) {
     if(inverted){moves.reverse();for(let i=0;i<moves.length;i++)moves[i]=((moves[i]/3)|0)*3+2-moves[i]%3;}
     const undo=undoFaces[axis];
-    this.best=moves.map(m=>undo[(m/3)|0]*3+m%3);
+    for(let i=0;i<moves.length;i++)moves[i]=undo[(moves[i]/3)|0]*3+moves[i]%3;
+    this.best=moves;
   }
 
   solve(facelets: string): string {
@@ -78,6 +101,14 @@ export class Solver {
         this.setRoot(inv===0?roots[axis]:inverseRoots[axis]);
         for(const pre of PREMOVES){
           const result=this.probe(false,this.best.length,PREMOVE_WORK,12,12,1500,0,pre);
+          if(result!==null)this.retain(result,axis,inv===1);
+          if(this.best.length<=14)break;
+        }
+      }
+      for(let axis=0;axis<3&&this.best.length>14;axis++)for(let inv=0;inv<2&&this.best.length>14;inv++){
+        this.setRoot(inv===0?roots[axis]:inverseRoots[axis]);
+        for(const peeled of PEELS){
+          const result=this.peel(peeled,axis,inv===1);
           if(result!==null)this.retain(result,axis,inv===1);
           if(this.best.length<=14)break;
         }
